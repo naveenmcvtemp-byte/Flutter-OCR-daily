@@ -19,6 +19,7 @@ class ColumnEditor extends StatefulWidget {
     required this.onChanged,
     this.cover = false,
     this.onTapImage,
+    this.onChangeEnd,
   });
 
   final Size imageSize;
@@ -26,6 +27,9 @@ class ColumnEditor extends StatefulWidget {
   final ValueChanged<List<Rect>> onChanged;
   final bool cover;
   final ValueChanged<Offset>? onTapImage;
+
+  /// A drag (move or resize) has finished: a good time to read the box again.
+  final VoidCallback? onChangeEnd;
 
   @override
   State<ColumnEditor> createState() => _ColumnEditorState();
@@ -82,6 +86,7 @@ class _ColumnEditorState extends State<ColumnEditor> {
               widget.onChanged(List.of(_boxes));
             },
             onPanUpdate: (d) => _set(i, _boxes[i].shift(d.delta / m.s)),
+            onPanEnd: (_) => widget.onChangeEnd?.call(),
           ),
         ));
         // corners: resize
@@ -94,6 +99,7 @@ class _ColumnEditorState extends State<ColumnEditor> {
             height: 2 * h,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
+              onPanEnd: (_) => widget.onChangeEnd?.call(),
               onPanUpdate: (d) {
                 final dd = d.delta / m.s;
                 final b = _boxes[i];

@@ -27,6 +27,8 @@ class NumToken {
   final int fromRight; // position in its row counted from the right
   bool removed = false; // user said: not a number to count
   bool edited = false; // user corrected it
+  bool fromReader = false; // read by the app's own handwriting model
+  bool unsure = false; // a guess: shown with "?", not counted until confirmed
 
   bool get isExpression => text.contains(RegExp(r'[+x]'));
   bool get hasDecimal => text.contains('.');
@@ -35,10 +37,16 @@ class NumToken {
 final _digit = RegExp(r'\d');
 final _spaces = RegExp(r'\s+');
 
+int _digitCount(String s) => _digit.allMatches(s).length;
+
 /// Split "1   24" (one field, all numbers) into separate fields.
+/// Not a barcode printed in groups ("890 8000 4334"): more than 7 digits
+/// together stay one field (and are then skipped).
 List<Field> _splitSpaced(Field f) {
   final parts = f.text.trim().split(_spaces);
-  if (parts.length < 2 || !parts.every((p) => cleanNumeric(p) != null)) {
+  if (parts.length < 2 ||
+      _digitCount(f.text) > 7 ||
+      !parts.every((p) => cleanNumeric(p) != null)) {
     return [f];
   }
   final out = <Field>[];
@@ -65,12 +73,16 @@ List<NumToken> findNumbers(List<OcrWord> words) {
     for (final f in splitFields(row)) {
       fields.addAll(_splitSpaced(f));
     }
+    // a row with a barcode: its other long whole numbers are barcode pieces
+    final barcodeRow = fields.any((f) => _digitCount(f.text) > 7);
     final found = <(String, Dec, Rect)>[];
     for (var i = 0; i < fields.length; i++) {
       if (fields.length >= 3 && i == 0) continue; // item name / code
       final clean = cleanNumeric(fields[i].text);
       if (clean == null) continue;
-      if (_digit.allMatches(clean).length > 7) continue; // barcode, phone
+      final digits = _digitCount(clean);
+      if (digits > 7) continue; // barcode, phone
+      if (barcodeRow && digits >= 4 && !clean.contains(RegExp(r'[.+x]'))) continue;
       final value = evaluate(clean);
       if (value == null) continue;
       found.add((clean, value, fields[i].box));
@@ -138,8 +150,9 @@ class BoxSum {
 }
 
 BoxSum sumInside(Rect box, List<NumToken> tokens) {
-  final inside =
-      tokens.where((t) => !t.removed && box.contains(t.box.center)).toList()
+  final inside = tokens
+      .where((t) => !t.removed && !t.unsure && box.contains(t.box.center))
+      .toList()
         ..sort((a, b) => a.box.top.compareTo(b.box.top));
   var sum = Dec.zero, pcs = Dec.zero, kg = Dec.zero;
   for (final t in inside) {
@@ -183,6 +196,12 @@ List<OcrWord> unreadInside(Rect box, List<OcrWord> words, List<NumToken> tokens)
             !tokens.any((t) => t.box.overlaps(w.box)))
           w
     ];
+
+/// Number of question marks for a box: words not read as numbers plus
+/// guesses the user has not confirmed yet.
+int questionsInside(Rect box, List<OcrWord> words, List<NumToken> tokens) =>
+    unreadInside(box, words, tokens).length +
+    tokens.where((t) => t.unsure && !t.removed && box.contains(t.box.center)).length;
 
 /// One line describing a box, e.g. "Amount: Rs. 676.91 (22)".
 /// [unread] > 0 adds "· 2 ?" (words in the box not read as numbers).

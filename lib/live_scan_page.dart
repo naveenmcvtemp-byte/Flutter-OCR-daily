@@ -1,8 +1,12 @@
 // Live camera. The app proposes a box around each vertical column of numbers
 // and adds up what is inside. Drag/resize a box with a finger: from then on
 // your boxes stay put on the screen and keep counting what is under them.
-// "Auto" goes back to automatic boxes. The round button takes a photo,
-// saves it with boxes + totals, and opens it for checking/fixing.
+// "Auto" goes back to automatic boxes. Inside the boxes the app's own
+// handwriting model reads the numbers too (each frame, in the background).
+// The round button takes a photo, saves it with boxes + totals, and opens it
+// for checking/fixing.
+
+import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
@@ -13,6 +17,8 @@ import 'package:image_picker/image_picker.dart';
 import 'bill_painter.dart';
 import 'column_editor.dart';
 import 'columns.dart';
+import 'digit_reader.dart';
+import 'digit_service.dart';
 import 'manual_page.dart';
 import 'ocr_service.dart';
 import 'result_page.dart';
@@ -34,20 +40,24 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
   String? _readError; // last OCR failure, shown on screen
   int _frames = 0;
   OcrResult? _result;
+  List<NumToken> _tokens = []; // ML Kit + handwriting model
+  List<Rect> _autoBoxes = [];
   List<Rect>? _userBoxes; // null = automatic boxes
+  Float32List? _weights; // handwriting model
+  String? _modelError;
 
-  List<Rect> get _boxes {
-    final r = _result;
-    final user = _userBoxes;
-    if (user != null) return user;
-    return r == null ? const [] : detectColumns(r.tokens);
-  }
+  List<Rect> get _boxes => _userBoxes ?? _autoBoxes;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _startCamera();
+    loadDigitWeights().then((w) {
+      if (mounted) setState(() => _weights = w);
+    }, onError: (Object e) {
+      if (mounted) setState(() => _modelError = 'Handwriting model not available: $e');
+    });
   }
 
   @override
@@ -120,11 +130,25 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
     _frameBusy = true;
     try {
       final r = await _reader.readFrame(image, c.description, DeviceOrientation.portraitUp);
+      var tokens = r?.tokens ?? <NumToken>[];
+      var autoBoxes = r == null ? <Rect>[] : detectColumns(r.tokens);
+      final gray = r?.gray;
+      final weights = _weights;
+      final user = _userBoxes;
+      final boxes = user ?? autoBoxes;
+      if (r != null && gray != null && weights != null && boxes.isNotEmpty) {
+        final out = await compute(readColumns,
+            ReadJob(gray, 1.0, boxes, List.filled(boxes.length, user == null), weights));
+        tokens = mergeReadings(r.tokens, out.words, r.words);
+        if (user == null) autoBoxes = out.boxes;
+      }
       if (mounted) {
         setState(() {
           _frames++;
           if (r != null) {
             _result = r;
+            _tokens = tokens;
+            _autoBoxes = autoBoxes;
             _readError = null;
           } else {
             _readError = 'Camera frame format not supported';
@@ -198,7 +222,7 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
     final r = _result;
     final String text;
     Color color = Colors.white70;
-    final err = _readError;
+    final err = _readError ?? _modelError;
     if (err != null) {
       text = err;
       color = Colors.redAccent;
@@ -207,8 +231,13 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
     } else if (r == null || r.words.isEmpty) {
       text = 'No text seen yet: hold the page closer and steady';
     } else {
-      text = 'Words: ${r.words.length}   Numbers: ${r.tokens.length}   '
-          'Boxes: ${_boxes.length} (${_userBoxes == null ? 'auto' : 'yours'})';
+      final model = _weights == null
+          ? 'model loading'
+          : r.gray == null
+              ? 'model off (frame)'
+              : 'model on';
+      text = 'Words: ${r.words.length}   Numbers: ${_tokens.where((t) => !t.unsure).length}   '
+          'Boxes: ${_boxes.length} (${_userBoxes == null ? 'auto' : 'yours'})   $model';
     }
     return Container(
       width: double.infinity,
@@ -250,7 +279,7 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
                   painter: ColumnsPainter(
                     imageSize: r.imageSize,
                     boxes: boxes,
-                    tokens: r.tokens,
+                    tokens: _tokens,
                     words: r.words,
                     cover: true,
                   ),

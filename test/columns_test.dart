@@ -55,6 +55,24 @@ void main() {
     expect(findNumbers(line(100, [('9739357488', 50)])), isEmpty); // phone
   });
 
+  test('a barcode printed in groups is not counted (seen on the phone)', () {
+    // one word with spaces, as ML Kit gives it
+    expect(findNumbers(line(100, [('890 8000 4334', 50)])), isEmpty);
+    // separate pieces: the long one marks the row as a barcode row
+    final tokens = findNumbers(line(100, [('13303039', 50), ('4334', 500), ('2', 800)]));
+    expect(tokens.map((t) => t.text).toList(), ['2']);
+  });
+
+  test('guesses are not counted until confirmed', () {
+    final tokens = findNumbers([...line(100, [('20', 300)]), ...line(170, [('30', 300)])]);
+    final box = detectColumns(tokens).single;
+    tokens[1].unsure = true;
+    expect(sumInside(box, tokens).sum.short, '20');
+    expect(questionsInside(box, const [], tokens), 1);
+    tokens[1].unsure = false;
+    expect(sumInside(box, tokens).sum.short, '50');
+  });
+
   test('a plain list of numbers gets one Total box', () {
     final words = [
       ...line(100, [('20', 300)]),

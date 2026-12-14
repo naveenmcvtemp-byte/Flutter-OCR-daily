@@ -11,10 +11,41 @@ defaults:
     shell: bash
 
 jobs:
-  test:
+  # Train the handwritten-digit model (MNIST + '+'/'x'). Cached: it only
+  # trains again when tools/train_digits.py changes.
+  model:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: model_out
+          key: digit-model-${{ hashFiles('tools/train_digits.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: pip install "tensorflow>=2.16" numpy scipy
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/run_and_report.sh python tools/train_digits.py model_out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digit-model
+          path: model_out/
+
+  test:
+    needs: model
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get the handwriting model
+        uses: actions/download-artifact@v4
+        with:
+          name: digit-model
+          path: model_out
+      - run: mkdir -p assets/models test/fixtures && cp model_out/digits.bin assets/models/ && cp model_out/digit_samples.json test/fixtures/
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -34,6 +65,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Get the handwriting model
+        uses: actions/download-artifact@v4
+        with:
+          name: digit-model
+          path: model_out
+      - run: mkdir -p assets/models test/fixtures && cp model_out/digits.bin assets/models/ && cp model_out/digit_samples.json test/fixtures/
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -74,6 +111,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Get the handwriting model
+        uses: actions/download-artifact@v4
+        with:
+          name: digit-model
+          path: model_out
+      - run: mkdir -p assets/models test/fixtures && cp model_out/digits.bin assets/models/ && cp model_out/digit_samples.json test/fixtures/
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

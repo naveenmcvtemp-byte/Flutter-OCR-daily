@@ -5,3 +5,8 @@ build/
 pubspec.lock
 .idea/
 *.iml
+# handwriting model: trained by GitHub Actions, not stored in git
+model_out/
+assets/models/
+test/fixtures/digit_samples.json
+__pycache__/

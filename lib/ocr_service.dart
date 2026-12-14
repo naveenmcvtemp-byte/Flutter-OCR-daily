@@ -10,6 +10,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 
 import 'bill_parser.dart';
 import 'columns.dart';
+import 'digit_reader.dart';
 
 bool get ocrSupported =>
     !kIsWeb &&
@@ -25,7 +26,7 @@ List<OcrWord> wordsOf(RecognizedText text) => [
 
 /// Result of reading one image.
 class OcrResult {
-  OcrResult(this.words, this.tokens, this.imageSize);
+  OcrResult(this.words, this.tokens, this.imageSize, {this.gray});
   final List<OcrWord> words;
 
   /// Numbers found (with boxes), ready to be counted inside column boxes.
@@ -33,6 +34,9 @@ class OcrResult {
 
   /// Size of the upright image the boxes refer to.
   final Size imageSize;
+
+  /// Grey camera frame for the handwriting model (Android frames only).
+  final GrayImage? gray;
 }
 
 class BillReader {
@@ -47,8 +51,10 @@ class BillReader {
   /// Read one live camera frame (Android: NV21, iOS: BGRA).
   Future<OcrResult?> readFrame(
       CameraImage image, CameraDescription camera, DeviceOrientation device) async {
-    final rotation = _rotation(camera, device);
-    if (rotation == null || image.planes.length != 1) return null;
+    final degrees = _rotationDegrees(camera, device);
+    final rotation =
+        degrees == null ? null : InputImageRotationValue.fromRawValue(degrees);
+    if (degrees == null || rotation == null || image.planes.length != 1) return null;
     final format = defaultTargetPlatform == TargetPlatform.android
         ? InputImageFormat.nv21
         : InputImageFormat.bgra8888;
@@ -69,7 +75,17 @@ class BillReader {
     final upright = sideways
         ? Size(image.height.toDouble(), image.width.toDouble())
         : Size(image.width.toDouble(), image.height.toDouble());
-    return OcrResult(words, findNumbers(words), upright);
+    // NV21 starts with the brightness (Y) rows: that is a grey picture
+    GrayImage? gray;
+    final stride = plane.bytesPerRow;
+    if (format == InputImageFormat.nv21 &&
+        stride >= image.width &&
+        plane.bytes.length >= stride * image.height) {
+      gray = GrayImage(plane.bytes.sublist(0, stride * image.height), image.width,
+          image.height,
+          rotation: degrees, rowStride: stride);
+    }
+    return OcrResult(words, findNumbers(words), upright, gray: gray);
   }
 
   Future<void> close() => _recognizer.close();
@@ -82,15 +98,13 @@ const _deviceDegrees = {
   DeviceOrientation.landscapeRight: 270,
 };
 
-InputImageRotation? _rotation(CameraDescription camera, DeviceOrientation device) {
+/// Degrees the camera frame must be turned to be upright.
+int? _rotationDegrees(CameraDescription camera, DeviceOrientation device) {
   final sensor = camera.sensorOrientation;
-  if (defaultTargetPlatform == TargetPlatform.iOS) {
-    return InputImageRotationValue.fromRawValue(sensor);
-  }
+  if (defaultTargetPlatform == TargetPlatform.iOS) return sensor;
   final d = _deviceDegrees[device];
   if (d == null) return null;
-  final r = camera.lensDirection == CameraLensDirection.front
+  return camera.lensDirection == CameraLensDirection.front
       ? (sensor + d) % 360
       : (sensor - d + 360) % 360;
-  return InputImageRotationValue.fromRawValue(r);
 }

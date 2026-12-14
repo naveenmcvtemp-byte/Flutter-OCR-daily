@@ -233,5 +233,9 @@ Capture saves the annotated image; on the photo the user can tap a number to fix
 | `lib/live_scan_page.dart` | Live camera + capture |
 | `lib/result_page.dart` | Photo: adjust boxes, fix numbers, save to gallery |
 | `lib/manual_page.dart`, `lib/calc.dart` | Type/paste fallback (used on Windows) |
+| `lib/digit_reader.dart` | Pure logic: ink → lines → characters → words inside a box; grow auto boxes; merge with ML Kit |
+| `lib/digit_model.dart` | Pure-Dart CNN inference; `toMnist` must match `to_input` in `tools/train_digits.py` |
+| `lib/digit_service.dart` | Loads `assets/models/digits.bin` |
+| `tools/train_digits.py` | CI job `model` trains it (cached by script hash); artifact `digit-model` is copied into `assets/models/` and `test/fixtures/` by every job. Not committed. |
 
 Repo: https://github.com/naveenmcvtemp-byte/Flutter-OCR-daily

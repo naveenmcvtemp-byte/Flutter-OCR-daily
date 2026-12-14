@@ -1,5 +1,7 @@
 // One photo, read at full quality. Column boxes (yours from the camera, or
-// found automatically) with the sum of what is inside each.
+// found automatically) with the sum of what is inside each. Inside the boxes
+// the handwriting model reads the numbers too (after ML Kit), and again
+// whenever a box is moved.
 //   drag / resize / long-press a box, + adds a box, Auto re-finds them,
 //   tap a number to fix or remove it, Save writes the picture to the gallery.
 
@@ -8,6 +10,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
 
@@ -15,6 +18,8 @@ import 'bill_painter.dart';
 import 'bill_parser.dart';
 import 'column_editor.dart';
 import 'columns.dart';
+import 'digit_reader.dart';
+import 'digit_service.dart';
 import 'ocr_service.dart';
 
 class ResultPage extends StatefulWidget {
@@ -43,10 +48,17 @@ class _ResultPageState extends State<ResultPage> {
   final _reader = BillReader();
   ui.Image? _image;
   List<NumToken> _tokens = [];
+  List<NumToken> _mlTokens = []; // what ML Kit read
   List<OcrWord> _words = [];
   List<Rect> _boxes = [];
   String? _error;
   bool _saving = false;
+  GrayImage? _gray; // smaller grey copy for the handwriting model
+  double _grayScale = 1;
+  Float32List? _weights;
+  bool _modelBusy = false;
+  bool _modelAgain = false; // boxes changed while the model was reading
+  String? _modelNote; // model status / error, shown under the sums
 
   Size get _imageSize => Size(_image!.width.toDouble(), _image!.height.toDouble());
 
@@ -87,15 +99,83 @@ class _ResultPageState extends State<ResultPage> {
       final size = Size(image.width.toDouble(), image.height.toDouble());
       final result = await _reader.readFile(widget.imagePath, size);
       if (!mounted) return;
+      final live = _boxesFromLive(size);
       setState(() {
         _image = image;
         _tokens = result.tokens;
+        _mlTokens = result.tokens;
         _words = result.words;
-        _boxes = _boxesFromLive(size) ?? detectColumns(result.tokens);
+        _boxes = live ?? detectColumns(result.tokens);
       });
+      await _prepareModel(image);
+      await _readWithModel(grow: live == null);
       if (widget.autoSave) await _save();
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not read the image: $e');
+    }
+  }
+
+  /// Grey copy of the photo (longest side up to 2000 px) + the model.
+  Future<void> _prepareModel(ui.Image image) async {
+    try {
+      setState(() => _modelNote = 'Reading handwriting…');
+      _weights = await loadDigitWeights();
+      final scale = math.min(1.0, 2000 / math.max(image.width, image.height));
+      final w = math.max(1, (image.width * scale).round());
+      final h = math.max(1, (image.height * scale).round());
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder).drawImageRect(image, Offset.zero & _imageSize,
+          Offset.zero & Size(w.toDouble(), h.toDouble()),
+          Paint()..filterQuality = FilterQuality.medium);
+      final small = await recorder.endRecording().toImage(w, h);
+      final rgba = await small.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final bytes = rgba!.buffer.asUint8List();
+      _gray = GrayImage.fromRgba(bytes, w, h);
+      _grayScale = w / image.width;
+    } catch (e) {
+      if (mounted) setState(() => _modelNote = 'Handwriting model not available: $e');
+    }
+  }
+
+  /// Read every box with the handwriting model and merge with ML Kit.
+  /// [grow]: automatic boxes may get longer to take in more lines.
+  Future<void> _readWithModel({bool grow = false}) async {
+    final gray = _gray;
+    final weights = _weights;
+    if (gray == null || weights == null) return;
+    if (_modelBusy) {
+      _modelAgain = true;
+      return;
+    }
+    _modelBusy = true;
+    try {
+      final boxes = [..._boxes];
+      final out = await compute(readColumns,
+          ReadJob(gray, _grayScale, boxes, List.filled(boxes.length, grow), weights));
+      if (!mounted) return;
+      // numbers the user fixed/removed/added stay; ML Kit numbers under them go
+      final kept = _tokens.where((t) => t.edited || t.removed).toList();
+      final base = <NumToken>{
+        for (final t in _mlTokens)
+          if (!kept.any((k) => k.fromReader && k != t && k.box.overlaps(t.box))) t,
+        ...kept,
+      }.toList();
+      final sameBoxes = boxes.length == _boxes.length &&
+          List.generate(boxes.length, (i) => boxes[i] == _boxes[i]).every((x) => x);
+      setState(() {
+        _tokens = mergeReadings(base, out.words, _words);
+        if (sameBoxes) _boxes = out.boxes;
+        final n = out.words.fold<int>(0, (a, l) => a + l.length);
+        _modelNote = 'Handwriting model read $n number(s) in the boxes';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _modelNote = 'Handwriting model failed: $e');
+    } finally {
+      _modelBusy = false;
+      if (_modelAgain && mounted) {
+        _modelAgain = false;
+        await _readWithModel();
+      }
     }
   }
 
@@ -210,7 +290,8 @@ class _ResultPageState extends State<ResultPage> {
 
   Future<void> _fixToken(NumToken t) async {
     const toggle = '\u0000toggle'; // returned by the "do not count" button
-    final text = await _askNumber('Fix number', t.text, extraActions: [
+    final text = await _askNumber(
+        t.unsure ? 'Is this number right?' : 'Fix number', t.text, extraActions: [
       Builder(
         builder: (ctx) => TextButton(
           onPressed: () => Navigator.pop(ctx, toggle),
@@ -221,7 +302,10 @@ class _ResultPageState extends State<ResultPage> {
     ]);
     if (text == null) return;
     if (text == toggle) {
-      setState(() => t.removed = !t.removed);
+      setState(() {
+        t.removed = !t.removed;
+        t.unsure = false;
+      });
       return;
     }
     final clean = cleanNumeric(text);
@@ -235,6 +319,7 @@ class _ResultPageState extends State<ResultPage> {
         ..text = clean
         ..value = v
         ..edited = true
+        ..unsure = false
         ..removed = false;
     });
   }
@@ -259,6 +344,7 @@ class _ResultPageState extends State<ResultPage> {
                 imageSize: _imageSize,
                 boxes: _boxes,
                 onChanged: (b) => setState(() => _boxes = b),
+                onChangeEnd: _readWithModel,
                 onTapImage: _onTapImage,
               ),
             ],
@@ -287,17 +373,25 @@ class _ResultPageState extends State<ResultPage> {
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
                   describeBox(labels[i], sumInside(_boxes[i], _tokens),
-                      unreadInside(_boxes[i], _words, _tokens).length),
+                      questionsInside(_boxes[i], _words, _tokens)),
                   style: TextStyle(
                       color: colorForLabel(labels[i]),
                       fontWeight: FontWeight.bold,
                       fontSize: 18),
                 ),
               ),
+            if (_modelNote != null)
+              Text(_modelNote!,
+                  style: TextStyle(
+                      color: _modelNote!.contains('fail') || _modelNote!.contains('not available')
+                          ? noteColor
+                          : Colors.grey.shade700,
+                      fontSize: 12)),
             const SizedBox(height: 4),
             const Text(
               'Drag a box to move it, drag a corner to resize, long-press to delete. '
-              'Tap a number to fix it; tap a red ? or an empty spot in a box to type a number.',
+              'Tap a number to fix it; tap a red guess (20?) to confirm it; '
+              'tap a red ? or an empty spot in a box to type a number.',
               style: TextStyle(color: Colors.grey, fontSize: 12),
             ),
           ],
@@ -318,14 +412,19 @@ class _ResultPageState extends State<ResultPage> {
             IconButton(
               tooltip: 'Find boxes automatically',
               icon: const Icon(Icons.auto_fix_high),
-              onPressed: () => setState(() => _boxes = detectColumns(_tokens)),
+              onPressed: () {
+                setState(() => _boxes = detectColumns(_mlTokens));
+                _readWithModel(grow: true);
+              },
             ),
           if (ready)
             IconButton(
               tooltip: 'Add a box',
               icon: const Icon(Icons.add_box_outlined),
-              onPressed: () =>
-                  setState(() => _boxes = [..._boxes, newBoxFor(_imageSize)]),
+              onPressed: () {
+                setState(() => _boxes = [..._boxes, newBoxFor(_imageSize)]);
+                _readWithModel();
+              },
             ),
           if (ready)
             IconButton(
