@@ -1,0 +1,244 @@
+// Live camera: reads the bill continuously, draws boxes + totals on the
+// preview. The round button takes a photo, re-reads it at full quality,
+// saves the annotated image and opens it for checking/fixing.
+
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+
+import 'bill_painter.dart';
+import 'manual_page.dart';
+import 'ocr_service.dart';
+import 'result_page.dart';
+
+class LiveScanPage extends StatefulWidget {
+  const LiveScanPage({super.key});
+
+  @override
+  State<LiveScanPage> createState() => _LiveScanPageState();
+}
+
+class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver {
+  CameraController? _controller;
+  final _reader = BillReader();
+  bool _frameBusy = false; // a frame is being read; skip new ones
+  bool _capturing = false;
+  bool _paused = false; // another screen is open
+  String? _error;
+  OcrResult? _result;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _startCamera();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller?.dispose();
+    _reader.close();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final c = _controller;
+    if (state == AppLifecycleState.inactive) {
+      _controller = null;
+      c?.dispose();
+      if (mounted) setState(() {});
+    } else if (state == AppLifecycleState.resumed && c == null) {
+      _startCamera();
+    }
+  }
+
+  Future<void> _startCamera() async {
+    try {
+      final cams = await availableCameras();
+      if (cams.isEmpty) throw 'No camera found';
+      final back = cams.firstWhere(
+        (c) => c.lensDirection == CameraLensDirection.back,
+        orElse: () => cams.first,
+      );
+      final c = CameraController(
+        back,
+        ResolutionPreset.veryHigh, // ~1080p: sharp enough for handwriting
+        enableAudio: false,
+        imageFormatGroup: defaultTargetPlatform == TargetPlatform.android
+            ? ImageFormatGroup.nv21
+            : ImageFormatGroup.bgra8888,
+      );
+      await c.initialize();
+      await c.lockCaptureOrientation(DeviceOrientation.portraitUp);
+      if (!mounted) {
+        await c.dispose();
+        return;
+      }
+      setState(() {
+        _controller = c;
+        _error = null;
+      });
+      await _startStream();
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Camera error: $e');
+    }
+  }
+
+  Future<void> _startStream() async {
+    final c = _controller;
+    if (c == null || _paused || c.value.isStreamingImages) return;
+    await c.startImageStream(_onFrame);
+  }
+
+  Future<void> _stopStream() async {
+    final c = _controller;
+    if (c == null || !c.value.isStreamingImages) return;
+    await c.stopImageStream();
+  }
+
+  Future<void> _onFrame(CameraImage image) async {
+    final c = _controller;
+    if (_frameBusy || c == null || !mounted) return;
+    _frameBusy = true;
+    try {
+      final r = await _reader.readFrame(image, c.description, DeviceOrientation.portraitUp);
+      if (r != null && mounted) setState(() => _result = r);
+    } catch (_) {
+      // a bad frame: ignore, the next one will do
+    } finally {
+      _frameBusy = false;
+    }
+  }
+
+  /// Pause the camera stream while [page] is open.
+  Future<void> _open(Widget page) async {
+    _paused = true;
+    await _stopStream();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+    _paused = false;
+    if (mounted) await _startStream();
+  }
+
+  Future<void> _capture() async {
+    final c = _controller;
+    if (c == null || _capturing) return;
+    setState(() => _capturing = true);
+    try {
+      _paused = true;
+      await _stopStream();
+      final file = await c.takePicture();
+      if (!mounted) return;
+      setState(() => _capturing = false);
+      await _open(ResultPage(imagePath: file.path, autoSave: true));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Capture failed: $e')));
+      }
+    } finally {
+      _paused = false;
+      if (mounted) {
+        setState(() => _capturing = false);
+        await _startStream();
+      }
+    }
+  }
+
+  Future<void> _pickFromGallery() async {
+    final file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (file == null || !mounted) return;
+    await _open(ResultPage(imagePath: file.path));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _controller;
+    Widget body;
+    if (_error != null) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(_error!, style: const TextStyle(color: Colors.white)),
+        ),
+      );
+    } else if (c == null || !c.value.isInitialized) {
+      body = const Center(child: CircularProgressIndicator());
+    } else {
+      final r = _result;
+      body = Center(
+        child: AspectRatio(
+          aspectRatio: 1 / c.value.aspectRatio, // portrait
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              CameraPreview(c),
+              if (r != null)
+                CustomPaint(
+                  painter: BillOverlayPainter(r.rows, r.imageSize, cover: true),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: const Text('OCR Daily'),
+        actions: [
+          IconButton(
+            tooltip: 'Type text instead',
+            icon: const Icon(Icons.keyboard),
+            onPressed: () => _open(const ManualPage()),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(child: body),
+          Container(
+            color: Colors.black,
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IconButton(
+                  tooltip: 'Open a photo',
+                  iconSize: 32,
+                  color: Colors.white,
+                  icon: const Icon(Icons.photo_library),
+                  onPressed: _pickFromGallery,
+                ),
+                GestureDetector(
+                  onTap: _capture,
+                  child: Container(
+                    width: 76,
+                    height: 76,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 5),
+                      color: _capturing ? Colors.grey : Colors.white24,
+                    ),
+                    child: _capturing
+                        ? const Padding(
+                            padding: EdgeInsets.all(20),
+                            child: CircularProgressIndicator(color: Colors.white),
+                          )
+                        : const Icon(Icons.camera, color: Colors.white, size: 36),
+                  ),
+                ),
+                const SizedBox(width: 48),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

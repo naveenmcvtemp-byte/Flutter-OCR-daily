@@ -1,16 +1,19 @@
 name: ocr_daily
-description: Scan text with OCR, pick the numbers, add and subtract them.
+description: Read handwritten bills with the camera, box the qty/amount columns and add them up. Works offline.
 publish_to: "none"
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
-  sdk: ">=3.4.0 <4.0.0"
+  sdk: ">=3.12.0 <4.0.0"
+  flutter: ">=3.44.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  image_picker: ^1.1.2
-  google_mlkit_text_recognition: ^0.15.0
+  camera: ^0.12.2 # live camera preview + frames
+  google_mlkit_text_recognition: ^1.0.3 # on-device OCR, no internet
+  image_picker: ^1.2.4 # open a photo from the gallery
+  gal: ^3.0.1 # save images to the gallery
 
 dev_dependencies:
   flutter_test:

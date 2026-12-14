@@ -1,29 +1,93 @@
-// OCR: take a photo (or pick one) and read the text in it.
-// Uses Google ML Kit, which works on Android and iOS only.
-// On Windows the app still runs; you type or paste the text instead.
+// OCR with Google ML Kit: runs on the phone, no internet needed.
+// Android and iOS only; on Windows the app falls back to typing text.
 
+import 'dart:ui' show Size;
+
+import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
-import 'package:image_picker/image_picker.dart';
+
+import 'bill_parser.dart';
 
 bool get ocrSupported =>
     !kIsWeb &&
     (defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS);
 
-/// Returns the text found in the image, or null if the user cancelled.
-Future<String?> scanText({required bool fromCamera}) async {
-  final file = await ImagePicker().pickImage(
-    source: fromCamera ? ImageSource.camera : ImageSource.gallery,
-  );
-  if (file == null) return null;
+/// Every word ML Kit found, with its box.
+List<OcrWord> wordsOf(RecognizedText text) => [
+      for (final block in text.blocks)
+        for (final line in block.lines)
+          for (final e in line.elements) OcrWord(e.text, e.boundingBox),
+    ];
 
-  final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
-  try {
-    final result =
-        await recognizer.processImage(InputImage.fromFilePath(file.path));
-    return result.text;
-  } finally {
-    await recognizer.close();
+/// Result of reading one image.
+class OcrResult {
+  OcrResult(this.words, this.rows, this.imageSize);
+  final List<OcrWord> words;
+  final List<BillRow> rows;
+
+  /// Size of the upright image the boxes refer to.
+  final Size imageSize;
+}
+
+class BillReader {
+  final _recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+
+  Future<OcrResult> readFile(String path, Size imageSize) async {
+    final text = await _recognizer.processImage(InputImage.fromFilePath(path));
+    final words = wordsOf(text);
+    return OcrResult(words, parseBill(words), imageSize);
   }
+
+  /// Read one live camera frame (Android: NV21, iOS: BGRA).
+  Future<OcrResult?> readFrame(
+      CameraImage image, CameraDescription camera, DeviceOrientation device) async {
+    final rotation = _rotation(camera, device);
+    if (rotation == null || image.planes.length != 1) return null;
+    final format = defaultTargetPlatform == TargetPlatform.android
+        ? InputImageFormat.nv21
+        : InputImageFormat.bgra8888;
+    final plane = image.planes.first;
+    final input = InputImage.fromBytes(
+      bytes: plane.bytes,
+      metadata: InputImageMetadata(
+        size: Size(image.width.toDouble(), image.height.toDouble()),
+        rotation: rotation,
+        format: format,
+        bytesPerRow: plane.bytesPerRow,
+      ),
+    );
+    final text = await _recognizer.processImage(input);
+    final words = wordsOf(text);
+    final sideways = rotation == InputImageRotation.rotation90deg ||
+        rotation == InputImageRotation.rotation270deg;
+    final upright = sideways
+        ? Size(image.height.toDouble(), image.width.toDouble())
+        : Size(image.width.toDouble(), image.height.toDouble());
+    return OcrResult(words, parseBill(words), upright);
+  }
+
+  Future<void> close() => _recognizer.close();
+}
+
+const _deviceDegrees = {
+  DeviceOrientation.portraitUp: 0,
+  DeviceOrientation.landscapeLeft: 90,
+  DeviceOrientation.portraitDown: 180,
+  DeviceOrientation.landscapeRight: 270,
+};
+
+InputImageRotation? _rotation(CameraDescription camera, DeviceOrientation device) {
+  final sensor = camera.sensorOrientation;
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    return InputImageRotationValue.fromRawValue(sensor);
+  }
+  final d = _deviceDegrees[device];
+  if (d == null) return null;
+  final r = camera.lensDirection == CameraLensDirection.front
+      ? (sensor + d) % 360
+      : (sensor - d + 360) % 360;
+  return InputImageRotationValue.fromRawValue(r);
 }
