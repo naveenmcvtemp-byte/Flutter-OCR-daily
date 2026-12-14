@@ -1,6 +1,8 @@
-// Live camera: reads the bill continuously, draws boxes + totals on the
-// preview. The round button takes a photo, re-reads it at full quality,
-// saves the annotated image and opens it for checking/fixing.
+// Live camera. The app proposes a box around each vertical column of numbers
+// and adds up what is inside. Drag/resize a box with a finger: from then on
+// your boxes stay put on the screen and keep counting what is under them.
+// "Auto" goes back to automatic boxes. The round button takes a photo,
+// saves it with boxes + totals, and opens it for checking/fixing.
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
@@ -9,6 +11,8 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'bill_painter.dart';
+import 'column_editor.dart';
+import 'columns.dart';
 import 'manual_page.dart';
 import 'ocr_service.dart';
 import 'result_page.dart';
@@ -26,10 +30,18 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
   bool _frameBusy = false; // a frame is being read; skip new ones
   bool _capturing = false;
   bool _paused = false; // another screen is open
-  String? _error;
+  String? _error; // camera could not start
+  String? _readError; // last OCR failure, shown on screen
+  int _frames = 0;
   OcrResult? _result;
-  String? _readError; // last OCR failure on live frames, shown on screen
-  int _frames = 0; // frames read so far
+  List<Rect>? _userBoxes; // null = automatic boxes
+
+  List<Rect> get _boxes {
+    final r = _result;
+    final user = _userBoxes;
+    if (user != null) return user;
+    return r == null ? const [] : detectColumns(r.tokens);
+  }
 
   @override
   void initState() {
@@ -140,13 +152,21 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
     final c = _controller;
     if (c == null || _capturing) return;
     setState(() => _capturing = true);
+    // your boxes go to the photo screen (automatic ones are re-found there)
+    final frame = _result?.imageSize;
+    final boxes = _userBoxes;
     try {
       _paused = true;
       await _stopStream();
       final file = await c.takePicture();
       if (!mounted) return;
       setState(() => _capturing = false);
-      await _open(ResultPage(imagePath: file.path, autoSave: true));
+      await _open(ResultPage(
+        imagePath: file.path,
+        autoSave: true,
+        liveBoxes: boxes,
+        liveFrameSize: frame,
+      ));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -167,20 +187,28 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
     await _open(ResultPage(imagePath: file.path));
   }
 
+  void _addBox() {
+    final r = _result;
+    if (r == null) return;
+    setState(() => _userBoxes = [..._boxes, newBoxFor(r.imageSize)]);
+  }
+
   /// One line under the preview: what the reader sees, or why it fails.
   Widget _statusLine() {
     final r = _result;
     final String text;
     Color color = Colors.white70;
-    if (_readError != null) {
-      text = _readError!;
+    final err = _readError;
+    if (err != null) {
+      text = err;
       color = Colors.redAccent;
     } else if (_frames == 0) {
       text = 'Starting the reader…';
     } else if (r == null || r.words.isEmpty) {
       text = 'No text seen yet: hold the page closer and steady';
     } else {
-      text = 'Words seen: ${r.words.length}   Items: ${r.rows.length}';
+      text = 'Words: ${r.words.length}   Numbers: ${r.tokens.length}   '
+          'Boxes: ${_boxes.length} (${_userBoxes == null ? 'auto' : 'yours'})';
     }
     return Container(
       width: double.infinity,
@@ -196,18 +224,20 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     final c = _controller;
+    final r = _result;
+    final err = _error;
     Widget body;
-    if (_error != null) {
+    if (err != null) {
       body = Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(_error!, style: const TextStyle(color: Colors.white)),
+          child: Text(err, style: const TextStyle(color: Colors.white)),
         ),
       );
     } else if (c == null || !c.value.isInitialized) {
       body = const Center(child: CircularProgressIndicator());
     } else {
-      final r = _result;
+      final boxes = _boxes;
       body = Center(
         child: AspectRatio(
           aspectRatio: 1 / c.value.aspectRatio, // portrait
@@ -217,8 +247,20 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
               CameraPreview(c),
               if (r != null)
                 CustomPaint(
-                  painter: BillOverlayPainter(r.rows, r.imageSize,
-                      cover: true, words: r.words),
+                  painter: ColumnsPainter(
+                    imageSize: r.imageSize,
+                    boxes: boxes,
+                    tokens: r.tokens,
+                    words: r.words,
+                    cover: true,
+                  ),
+                ),
+              if (r != null)
+                ColumnEditor(
+                  imageSize: r.imageSize,
+                  boxes: boxes,
+                  cover: true,
+                  onChanged: (b) => setState(() => _userBoxes = b),
                 ),
             ],
           ),
@@ -232,6 +274,17 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
         title: const Text('OCR Daily'),
         actions: [
           IconButton(
+            tooltip: 'Automatic boxes',
+            icon: Icon(Icons.auto_fix_high,
+                color: _userBoxes == null ? Colors.teal : null),
+            onPressed: () => setState(() => _userBoxes = null),
+          ),
+          IconButton(
+            tooltip: 'Add a box',
+            icon: const Icon(Icons.add_box_outlined),
+            onPressed: _addBox,
+          ),
+          IconButton(
             tooltip: 'Type text instead',
             icon: const Icon(Icons.keyboard),
             onPressed: () => _open(const ManualPage()),
@@ -244,7 +297,7 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
           _statusLine(),
           Container(
             color: Colors.black,
-            padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [

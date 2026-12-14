@@ -1,5 +1,7 @@
-// One photo, read at full quality: boxes + totals drawn on it.
-// Tap a box (or a row in the list) to fix a misread number, then save.
+// One photo, read at full quality. Column boxes (yours from the camera, or
+// found automatically) with the sum of what is inside each.
+//   drag / resize / long-press a box, + adds a box, Auto re-finds them,
+//   tap a number to fix or remove it, Save writes the picture to the gallery.
 
 import 'dart:io';
 import 'dart:math' as math;
@@ -11,15 +13,27 @@ import 'package:gal/gal.dart';
 
 import 'bill_painter.dart';
 import 'bill_parser.dart';
+import 'column_editor.dart';
+import 'columns.dart';
 import 'ocr_service.dart';
 
 class ResultPage extends StatefulWidget {
-  const ResultPage({super.key, required this.imagePath, this.autoSave = false});
+  const ResultPage({
+    super.key,
+    required this.imagePath,
+    this.autoSave = false,
+    this.liveBoxes,
+    this.liveFrameSize,
+  });
 
   final String imagePath;
 
   /// Save to the gallery as soon as it has been read (camera button).
   final bool autoSave;
+
+  /// Boxes the user set on the live camera, in live-frame pixels.
+  final List<Rect>? liveBoxes;
+  final Size? liveFrameSize;
 
   @override
   State<ResultPage> createState() => _ResultPageState();
@@ -28,12 +42,12 @@ class ResultPage extends StatefulWidget {
 class _ResultPageState extends State<ResultPage> {
   final _reader = BillReader();
   ui.Image? _image;
-  List<BillRow> _rows = [];
+  List<NumToken> _tokens = [];
+  List<Rect> _boxes = [];
   String? _error;
   bool _saving = false;
 
-  Size get _imageSize =>
-      Size(_image!.width.toDouble(), _image!.height.toDouble());
+  Size get _imageSize => Size(_image!.width.toDouble(), _image!.height.toDouble());
 
   @override
   void initState() {
@@ -47,6 +61,23 @@ class _ResultPageState extends State<ResultPage> {
     super.dispose();
   }
 
+  /// Live boxes scaled to the photo, if the photo has the same shape as the
+  /// live frame (otherwise they would not line up: find boxes again).
+  List<Rect>? _boxesFromLive(Size photo) {
+    final boxes = widget.liveBoxes;
+    final frame = widget.liveFrameSize;
+    if (boxes == null || frame == null) return null;
+    final sameShape =
+        ((photo.width / photo.height) - (frame.width / frame.height)).abs() < 0.03;
+    if (!sameShape) return null;
+    final sx = photo.width / frame.width;
+    final sy = photo.height / frame.height;
+    return [
+      for (final b in boxes)
+        Rect.fromLTRB(b.left * sx, b.top * sy, b.right * sx, b.bottom * sy)
+    ];
+  }
+
   Future<void> _load() async {
     try {
       final bytes = await File(widget.imagePath).readAsBytes();
@@ -57,7 +88,8 @@ class _ResultPageState extends State<ResultPage> {
       if (!mounted) return;
       setState(() {
         _image = image;
-        _rows = result.rows;
+        _tokens = result.tokens;
+        _boxes = _boxesFromLive(size) ?? detectColumns(result.tokens);
       });
       if (widget.autoSave) await _save();
     } catch (e) {
@@ -72,7 +104,7 @@ class _ResultPageState extends State<ResultPage> {
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  /// Photo + boxes + totals, as PNG bytes (longest side up to 2400 px).
+  /// Photo + boxes + sums, as PNG bytes (longest side up to 2400 px).
   Future<Uint8List> _render() async {
     final img = _image!;
     final scale = math.min(1.0, 2400 / math.max(img.width, img.height));
@@ -82,19 +114,16 @@ class _ResultPageState extends State<ResultPage> {
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    canvas.drawImageRect(
-      img,
-      Offset.zero & _imageSize,
-      Offset.zero & out,
-      Paint()..filterQuality = FilterQuality.medium,
-    );
+    canvas.drawImageRect(img, Offset.zero & _imageSize, Offset.zero & out,
+        Paint()..filterQuality = FilterQuality.medium);
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
-    paintBill(canvas, out, _imageSize, _rows,
-        panelTitle:
+    paintColumns(canvas, out, _imageSize,
+        boxes: _boxes,
+        tokens: _tokens,
+        title:
             'OCR Daily  ${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}');
-    final picture = recorder.endRecording();
-    final rendered = await picture.toImage(w, h);
+    final rendered = await recorder.endRecording().toImage(w, h);
     final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
     return data!.buffer.asUint8List();
   }
@@ -117,134 +146,83 @@ class _ResultPageState extends State<ResultPage> {
     }
   }
 
-  /// Fix a row ([index]) or add a missing one (null).
-  Future<void> _edit(int? index) async {
-    final row = index == null ? null : _rows[index];
-    final name = TextEditingController(text: row?.name ?? '');
-    final qty = TextEditingController(text: row?.qtyText ?? '1');
-    final amount = TextEditingController(text: row?.amountText ?? '');
-
+  /// Tap on the picture: fix or remove the number under the finger.
+  Future<void> _onTapImage(Offset p) async {
+    final pad = _imageSize.shortestSide / 50;
+    NumToken? hit;
+    for (final t in _tokens) {
+      if (t.box.inflate(pad).contains(p)) {
+        hit = t;
+        break;
+      }
+    }
+    if (hit == null) return;
+    final t = hit;
+    final field = TextEditingController(text: t.text);
     final action = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(row == null ? 'Add item' : 'Fix item'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: name,
-                decoration: const InputDecoration(labelText: 'Item'),
-              ),
-              TextField(
-                controller: qty,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                    labelText: 'Quantity', helperText: 'Decimal = kg, e.g. .420'),
-              ),
-              TextField(
-                controller: amount,
-                decoration: const InputDecoration(
-                    labelText: 'Amount (Rs.)', helperText: 'Sums allowed: 16+16, 2x10'),
-              ),
-            ],
-          ),
+        title: const Text('Fix number'),
+        content: TextField(
+          controller: field,
+          autofocus: true,
+          decoration: const InputDecoration(
+              labelText: 'Number', helperText: 'Sums allowed: 16+16, 2x10'),
         ),
         actions: [
-          if (row != null)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, 'delete'),
-              child: const Text('Delete', style: TextStyle(color: noteColor)),
-            ),
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+            onPressed: () => Navigator.pop(ctx, t.removed ? 'restore' : 'remove'),
+            child: Text(t.removed ? 'Count it again' : 'Do not count',
+                style: const TextStyle(color: noteColor)),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'ok'),
-            child: const Text('OK'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: const Text('OK')),
         ],
       ),
     );
-
-    if (action == 'delete' && index != null) {
-      setState(() => _rows = [..._rows]..removeAt(index));
-      return;
-    }
-    if (action != 'ok') return;
-
-    // an empty quantity is allowed (a plain number line)
-    final qClean = qty.text.trim().isEmpty ? '' : cleanNumeric(qty.text);
-    final aClean = cleanNumeric(amount.text);
-    final q = qClean == null ? null : (qClean.isEmpty ? Dec.zero : Dec.tryParse(qClean));
-    final a = aClean == null ? null : evaluate(aClean);
-    if (q == null || a == null) {
-      _toast('Could not understand the quantity or amount');
-      return;
-    }
-    final qc = qClean!;
-    final ac = aClean!;
-    final unit = qc.contains('.') ? QtyUnit.kg : QtyUnit.pcs;
-
-    setState(() {
-      if (row == null) {
-        _rows = [
-          ..._rows,
-          BillRow(
-            name: name.text.trim().isEmpty ? 'Item' : name.text.trim(),
-            qtyText: qc,
-            qty: q,
-            unit: unit,
-            qtyBox: Rect.zero,
-            amountText: ac,
-            amount: a,
-            amountBox: Rect.zero,
-            rowBox: Rect.zero,
-          )..edited = true,
-        ];
-      } else {
-        row
-          ..name = name.text.trim()
-          ..qtyText = qc
-          ..qty = q
-          ..unit = unit
-          ..amountText = ac
-          ..amount = a
-          ..edited = true;
-        _rows = [..._rows];
+    if (action == null) return;
+    if (action == 'ok') {
+      final clean = cleanNumeric(field.text);
+      final v = clean == null ? null : evaluate(clean);
+      if (clean == null || v == null) {
+        _toast('Could not understand "${field.text}"');
+        return;
       }
-    });
+      setState(() {
+        t
+          ..text = clean
+          ..value = v
+          ..edited = true
+          ..removed = false;
+      });
+      return;
+    }
+    setState(() => t.removed = action == 'remove');
   }
 
-  void _onImageTap(Offset local, Size shown) {
-    final p = Offset(local.dx * _imageSize.width / shown.width,
-        local.dy * _imageSize.height / shown.height);
-    final pad = _imageSize.shortestSide / 60;
-    final i = _rows.indexWhere((r) =>
-        (r.qtyBox != Rect.zero && r.qtyBox.inflate(pad).contains(p)) ||
-        (r.amountBox != Rect.zero && r.amountBox.inflate(pad).contains(p)) ||
-        (r.rowBox != Rect.zero && r.rowBox.contains(p)));
-    if (i >= 0) _edit(i);
-  }
-
-  Widget _imageView() {
+  Widget _picture() {
     final img = _image!;
     return LayoutBuilder(builder: (context, cons) {
       final shown = applyBoxFit(BoxFit.contain, _imageSize, cons.biggest).destination;
-      return InteractiveViewer(
-        maxScale: 6,
-        child: Center(
-          child: SizedBox(
-            width: shown.width,
-            height: shown.height,
-            child: GestureDetector(
-              onTapUp: (d) => _onImageTap(d.localPosition, shown),
-              child: CustomPaint(
-                painter: _ImagePainter(img),
-                foregroundPainter: BillOverlayPainter(_rows, _imageSize),
+      return Center(
+        child: SizedBox(
+          width: shown.width,
+          height: shown.height,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(painter: _ImagePainter(img)),
+              CustomPaint(
+                painter: ColumnsPainter(
+                    imageSize: _imageSize, boxes: _boxes, tokens: _tokens),
               ),
-            ),
+              ColumnEditor(
+                imageSize: _imageSize,
+                boxes: _boxes,
+                onChanged: (b) => setState(() => _boxes = b),
+                onTapImage: _onTapImage,
+              ),
+            ],
           ),
         ),
       );
@@ -252,69 +230,38 @@ class _ResultPageState extends State<ResultPage> {
   }
 
   Widget _summary() {
-    final t = totalsOf(_rows);
+    final labels = boxLabels(_boxes);
+    final order = List.generate(_boxes.length, (i) => i)
+      ..sort((a, b) => _boxes[a].left.compareTo(_boxes[b].left));
     return Material(
       elevation: 6,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text('Qty: ${t.qtyLabel}',
-                      style: const TextStyle(
-                          color: qtyColor, fontWeight: FontWeight.bold, fontSize: 16)),
-                ),
-                Text('Rs. ${t.amount.format(2)}',
-                    style: const TextStyle(
-                        color: amountColor, fontWeight: FontWeight.bold, fontSize: 22)),
-              ],
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: Text('Tap a box or a row to fix it.',
-                style: TextStyle(color: Colors.grey, fontSize: 12)),
-          ),
-          SizedBox(
-            height: 170,
-            child: ListView.builder(
-              itemCount: _rows.length,
-              itemBuilder: (context, i) {
-                final r = _rows[i];
-                return ListTile(
-                  dense: true,
-                  visualDensity: VisualDensity.compact,
-                  leading: SizedBox(
-                    width: 64,
-                    child: Text(
-                      r.qtyText.isEmpty
-                          ? ''
-                          : r.unit == QtyUnit.kg
-                              ? '${r.qtyText} kg'
-                              : '× ${r.qtyText}',
-                      style: const TextStyle(color: qtyColor, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  title: Text(r.name.isEmpty ? 'Number' : r.name,
-                      maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: r.isExpression ? Text(r.amountText) : null,
-                  trailing: Text(
-                    r.amount.format(2),
-                    style: TextStyle(
-                      color: r.edited ? editedColor : amountColor,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_boxes.isEmpty)
+              const Text('No number column found. Tap + to add a box.'),
+            for (final i in order)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  describeBox(labels[i], sumInside(_boxes[i], _tokens)),
+                  style: TextStyle(
+                      color: colorForLabel(labels[i]),
                       fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
-                  ),
-                  onTap: () => _edit(i),
-                );
-              },
+                      fontSize: 18),
+                ),
+              ),
+            const SizedBox(height: 4),
+            const Text(
+              'Drag a box to move it, drag a corner to resize, long-press to delete. '
+              'Tap a number to fix it.',
+              style: TextStyle(color: Colors.grey, fontSize: 12),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -322,15 +269,23 @@ class _ResultPageState extends State<ResultPage> {
   @override
   Widget build(BuildContext context) {
     final ready = _image != null;
+    final err = _error;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Check & fix'),
         actions: [
           if (ready)
             IconButton(
-              tooltip: 'Add a missed item',
-              icon: const Icon(Icons.add),
-              onPressed: () => _edit(null),
+              tooltip: 'Find boxes automatically',
+              icon: const Icon(Icons.auto_fix_high),
+              onPressed: () => setState(() => _boxes = detectColumns(_tokens)),
+            ),
+          if (ready)
+            IconButton(
+              tooltip: 'Add a box',
+              icon: const Icon(Icons.add_box_outlined),
+              onPressed: () =>
+                  setState(() => _boxes = [..._boxes, newBoxFor(_imageSize)]),
             ),
           if (ready)
             IconButton(
@@ -343,13 +298,14 @@ class _ResultPageState extends State<ResultPage> {
             ),
         ],
       ),
-      body: _error != null
-          ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!)))
+      body: err != null
+          ? SingleChildScrollView(
+              padding: const EdgeInsets.all(24), child: SelectableText(err))
           : !ready
               ? const Center(child: CircularProgressIndicator())
               : Column(
                   children: [
-                    Expanded(child: _imageView()),
+                    Expanded(child: _picture()),
                     _summary(),
                   ],
                 ),

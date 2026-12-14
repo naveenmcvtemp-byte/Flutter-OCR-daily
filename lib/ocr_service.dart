@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
 import 'bill_parser.dart';
+import 'columns.dart';
 
 bool get ocrSupported =>
     !kIsWeb &&
@@ -24,9 +25,11 @@ List<OcrWord> wordsOf(RecognizedText text) => [
 
 /// Result of reading one image.
 class OcrResult {
-  OcrResult(this.words, this.rows, this.imageSize);
+  OcrResult(this.words, this.tokens, this.imageSize);
   final List<OcrWord> words;
-  final List<BillRow> rows;
+
+  /// Numbers found (with boxes), ready to be counted inside column boxes.
+  final List<NumToken> tokens;
 
   /// Size of the upright image the boxes refer to.
   final Size imageSize;
@@ -38,7 +41,7 @@ class BillReader {
   Future<OcrResult> readFile(String path, Size imageSize) async {
     final text = await _recognizer.processImage(InputImage.fromFilePath(path));
     final words = wordsOf(text);
-    return OcrResult(words, parseBill(words), imageSize);
+    return OcrResult(words, findNumbers(words), imageSize);
   }
 
   /// Read one live camera frame (Android: NV21, iOS: BGRA).
@@ -66,7 +69,7 @@ class BillReader {
     final upright = sideways
         ? Size(image.height.toDouble(), image.width.toDouble())
         : Size(image.width.toDouble(), image.height.toDouble());
-    return OcrResult(words, parseBill(words), upright);
+    return OcrResult(words, findNumbers(words), upright);
   }
 
   Future<void> close() => _recognizer.close();

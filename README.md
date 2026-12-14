@@ -1,32 +1,31 @@
 # OCR Daily
 
-Point the phone camera at a handwritten bill (`item - qty - amount` on each line).
-The app reads it on the phone (no internet), boxes the **QTY** and **AMOUNT** columns,
-works out sums like `16+16` and `2x10`, and shows the totals live on the camera view.
-The round button saves the annotated picture to the gallery. On the next screen you
-can tap any wrong number to fix it and save again.
+Point the phone camera at a page with numbers written in columns (a bill: `item - qty - amount`,
+or just a list). The app reads it on the phone (no internet), puts a **box around each vertical
+column of numbers** and shows the **sum of everything inside each box**, live on the camera view.
 
-Nothing is built on the laptop: GitHub Actions builds the Android APK and the Windows EXE.
+- Boxes are yours to set: **drag** to move, drag a **corner** to resize, **long-press** to delete,
+  **+** to add one. Once you touch a box it stays where you put it; **Auto** gives automatic boxes again.
+- With two or more boxes, the rightmost is **Amount** (Rs.), the next one **Qty** (whole numbers = pcs,
+  decimals like `.420` = kg). One box = **Total**.
+- Sums like `16+16` and `2x10` are worked out.
+- The round button saves the picture with boxes and totals to **Gallery › OCR Daily**, then opens it:
+  adjust boxes, **tap a number** to fix it or leave it out, and save again.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `lib/live_scan_page.dart` | Live camera screen: boxes + totals over the preview, capture button |
-| `lib/result_page.dart` | Captured/opened photo: check, tap to fix, add/delete items, save |
-| `lib/bill_parser.dart` | The logic: rows, qty vs amount, kg vs pcs, `16+16`, exact totals |
-| `lib/bill_painter.dart` | Draws boxes, column zones and the totals panel |
+| `lib/live_scan_page.dart` | Live camera screen: column boxes + sums over the preview, capture button |
+| `lib/columns.dart` | The logic: find numbers, propose column boxes, sum what is inside a box |
+| `lib/column_editor.dart` | Finger controls: move / resize / delete boxes |
+| `lib/result_page.dart` | Captured/opened photo: adjust boxes, tap to fix numbers, save |
+| `lib/bill_parser.dart` | Basics: rows by height, split at dashes, digit look-alikes, `16+16`, exact decimals |
+| `lib/bill_painter.dart` | Draws boxes, counted numbers, sums and the totals panel |
 | `lib/ocr_service.dart` | On-device OCR (Google ML Kit) for camera frames and photos |
 | `lib/manual_page.dart`, `lib/calc.dart` | Type/paste text and add numbers (Windows uses this) |
 | `test/` | Checks for the logic; run on GitHub before each build |
 | `.github/workflows/build.yml` | The GitHub Actions build |
-
-## Rules the app uses
-
-- A line is split at dashes. From the right: **amount**, then **quantity**, the rest is the item name.
-- A quantity with a decimal point (`.420`, `1.150`) is **kg**; otherwise **pieces**.
-- Amounts may be sums: `16+16` = 32, `22+22+22` = 66, `2x10` = 20.
-- Lines without a name, quantity and amount (headings, the written total) are skipped.
 
 ## Get the app
 

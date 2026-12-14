@@ -76,7 +76,8 @@ curl -s "$R/actions/runs?per_page=1"                 # id, status, conclusion, h
 curl -s "$R/actions/runs/<run_id>/jobs"              # which job/step failed + job ids
 curl -s "$R/check-runs/<job_id>/annotations"         # the error text from run_and_report.sh
 ```
-Wait for a run with a background loop (poll every 30 s until `completed`), not foreground sleeps.
+Wait for a run with a background loop (poll every **90 s** until `completed`), not foreground sleeps.
+Without a token GitHub allows only **60 API calls per hour** per IP; polling faster locks you out for up to an hour.
 If a build fails, read the annotation, fix it, push again, then tell the user what was wrong.
 
 ### `.github/workflows/build.yml` (template: change `ocr_daily` / `com.ocrdaily`)
@@ -211,18 +212,20 @@ exit "$code"
 
 ## This project: OCR Daily (replace this section in a new project)
 
-Reads handwritten bills (`item - qty - amount` per line) with the camera, offline (Google ML Kit).
-Boxes the QTY and AMOUNT columns live on the preview, works out sums like `16+16` / `2x10`,
-treats decimal quantities (`.420`) as kg, shows totals, saves an annotated image, and lets the
-user tap to fix misread numbers.
+Reads handwritten number columns with the camera, offline (Google ML Kit). Proposes a box around
+each vertical column of numbers; the user moves/resizes/adds/deletes boxes with a finger and the app
+sums what is inside each box, live on the preview. Rightmost box = Amount, next = Qty (decimals = kg).
+Capture saves the annotated image; on the photo the user can tap a number to fix or exclude it.
 
 | File | Role |
 |---|---|
-| `lib/bill_parser.dart` | Pure logic: rows by height, split at dashes, amount/qty from the right, `Dec` exact decimals |
-| `lib/bill_painter.dart` | Overlay drawing (preview and saved image) |
+| `lib/columns.dart` | Pure logic: numbers from OCR words, column proposal (position-from-right per row), sums inside a box |
+| `lib/bill_parser.dart` | Pure logic basics: `Dec` exact decimals, rows by height, dash split, digit look-alikes, `16+16` |
+| `lib/bill_painter.dart` | `ViewMap` (image to view) + drawing for preview and saved image |
+| `lib/column_editor.dart` | Drag/resize/long-press boxes, in image coordinates |
 | `lib/ocr_service.dart` | ML Kit for camera frames (NV21) and photo files |
 | `lib/live_scan_page.dart` | Live camera + capture |
-| `lib/result_page.dart` | Check, tap to fix, add/delete, save to gallery |
+| `lib/result_page.dart` | Photo: adjust boxes, fix numbers, save to gallery |
 | `lib/manual_page.dart`, `lib/calc.dart` | Type/paste fallback (used on Windows) |
 
 Repo: https://github.com/naveenmcvtemp-byte/Flutter-OCR-daily

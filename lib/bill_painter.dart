@@ -1,164 +1,202 @@
-// Draws the bill overlay: qty/amount boxes, column zones, "= 32" labels and
-// the totals panel. Used on the live camera view and on saved images.
+// Draws the column boxes, the numbers counted inside them, their sums and a
+// totals panel. Same code for the live camera view and for saved images.
 
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import 'bill_parser.dart';
+import 'columns.dart';
 
 const qtyColor = Color(0xFFFF8C00); // orange
 const amountColor = Color(0xFF00A050); // green
+const otherColor = Color(0xFF7E57C2); // purple
 const editedColor = Color(0xFF1E6FFF); // blue: corrected by hand
 const noteColor = Color(0xFFD01E1E); // red
 
-/// Paint [rows] (in image pixel coordinates) onto a canvas of [canvasSize].
-/// [cover] = the image fills the canvas like a camera preview (cropped at the
-/// edges if aspect ratios differ); otherwise it is simply scaled.
-void paintBill(
-  Canvas canvas,
-  Size canvasSize,
-  Size imageSize,
-  List<BillRow> rows, {
-  bool cover = false,
-  bool panel = true,
-  String? panelTitle,
-  List<OcrWord> words = const [],
-}) {
-  final sx = canvasSize.width / imageSize.width;
-  final sy = canvasSize.height / imageSize.height;
-  final s = cover ? math.max(sx, sy) : sx;
-  final sY = cover ? s : sy;
-  final dx = cover ? (canvasSize.width - imageSize.width * s) / 2 : 0.0;
-  final dy = cover ? (canvasSize.height - imageSize.height * sY) / 2 : 0.0;
-  Rect map(Rect r) => Rect.fromLTRB(
-      r.left * s + dx, r.top * sY + dy, r.right * s + dx, r.bottom * sY + dy);
+Color colorForLabel(String label) => label == 'Qty'
+    ? qtyColor
+    : (label == 'Amount' || label == 'Total')
+        ? amountColor
+        : otherColor;
 
-  final u = canvasSize.shortestSide / 360; // size unit
-  canvas.save();
-  canvas.clipRect(Offset.zero & canvasSize);
+/// Maps image pixels to the view. [cover]: the image fills the view and is
+/// cropped (camera preview); otherwise it fits inside (photo).
+class ViewMap {
+  const ViewMap._(this.s, this.dx, this.dy);
 
-  void box(Rect r, Color c) {
-    if (r == Rect.zero) return;
-    final m = map(r).inflate(2 * u);
-    canvas.drawRect(m, Paint()..color = c.withValues(alpha: 0.22));
-    canvas.drawRect(
-        m,
-        Paint()
-          ..color = c
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6 * u);
+  factory ViewMap.fit(Size view, Size image, {bool cover = false}) {
+    final sx = view.width / image.width;
+    final sy = view.height / image.height;
+    final s = cover ? math.max(sx, sy) : math.min(sx, sy);
+    return ViewMap._(
+        s, (view.width - image.width * s) / 2, (view.height - image.height * s) / 2);
   }
 
-  // column zones
-  void zone(Iterable<Rect> rects, Color c, String label) {
-    final z = unionOf(rects.where((r) => r != Rect.zero).map(map));
-    if (z == null) return;
-    final zz = z.inflate(6 * u);
+  final double s, dx, dy;
+
+  Rect toView(Rect r) => Rect.fromLTRB(
+      r.left * s + dx, r.top * s + dy, r.right * s + dx, r.bottom * s + dy);
+
+  Offset toImage(Offset p) => Offset((p.dx - dx) / s, (p.dy - dy) / s);
+}
+
+void paintColumns(
+  Canvas canvas,
+  Size view,
+  Size image, {
+  required List<Rect> boxes,
+  required List<NumToken> tokens,
+  List<OcrWord> words = const [],
+  bool cover = false,
+  bool handles = false,
+  String? title,
+}) {
+  final m = ViewMap.fit(view, image, cover: cover);
+  final u = view.shortestSide / 360; // size unit
+  canvas.save();
+  canvas.clipRect(Offset.zero & view);
+
+  // every word OCR found: thin white boxes (shows that reading works)
+  final wordPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.7)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.8 * u;
+  for (final w in words) {
+    canvas.drawRect(m.toView(w.box), wordPaint);
+  }
+
+  final labels = boxLabels(boxes);
+  final sums = [for (final b in boxes) sumInside(b, tokens)];
+
+  // numbers being counted
+  for (var i = 0; i < boxes.length; i++) {
+    final c = colorForLabel(labels[i]);
+    for (final t in sums[i].tokens) {
+      final r = m.toView(t.box).inflate(1.5 * u);
+      final col = t.edited ? editedColor : c;
+      canvas.drawRect(r, Paint()..color = col.withValues(alpha: 0.25));
+      canvas.drawRect(
+          r,
+          Paint()
+            ..color = col
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2 * u);
+      if (t.isExpression || t.edited) {
+        _text(canvas, '= ${t.value.short}', Offset(r.right + 3 * u, r.top), 9 * u,
+            t.edited ? editedColor : noteColor);
+      }
+    }
+  }
+
+  // numbers the user removed: crossed out
+  for (final t in tokens.where((t) => t.removed)) {
+    final r = m.toView(t.box);
+    final p = Paint()
+      ..color = noteColor
+      ..strokeWidth = 1.5 * u;
+    canvas.drawLine(r.topLeft, r.bottomRight, p);
+    canvas.drawLine(r.bottomLeft, r.topRight, p);
+  }
+
+  // the boxes, with their sum on top
+  for (var i = 0; i < boxes.length; i++) {
+    final c = colorForLabel(labels[i]);
+    final r = m.toView(boxes[i]);
     canvas.drawRect(
-        zz,
+        r,
         Paint()
           ..color = c
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.5 * u);
-    _text(canvas, label, Offset(zz.left, zz.top - 15 * u), 11 * u, c);
-  }
-
-  // every word OCR found: thin white boxes (shows that reading works)
-  final wordPaint = Paint()
-    ..color = Colors.white.withValues(alpha: 0.8)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 0.8 * u;
-  for (final w in words) {
-    canvas.drawRect(map(w.box), wordPaint);
-  }
-
-  zone(rows.map((r) => r.qtyBox), qtyColor, 'QTY');
-  zone(rows.map((r) => r.amountBox), amountColor, 'AMOUNT');
-
-  for (final r in rows) {
-    box(r.qtyBox, r.edited ? editedColor : qtyColor);
-    box(r.amountBox, r.edited ? editedColor : amountColor);
-    if ((r.isExpression || r.edited) && r.amountBox != Rect.zero) {
-      final m = map(r.amountBox);
-      _text(canvas, '= ${r.amount.short}', Offset(m.right + 4 * u, m.top),
-          10 * u, r.edited ? editedColor : noteColor);
+    final labelY = r.top - 15 * u < 0 ? r.top + 2 * u : r.top - 15 * u;
+    _text(canvas, describeBox(labels[i], sums[i]), Offset(r.left, labelY), 10 * u, c);
+    if (handles) {
+      for (final p in [r.topLeft, r.topRight, r.bottomLeft, r.bottomRight]) {
+        canvas.drawCircle(p, 6 * u, Paint()..color = Colors.white);
+        canvas.drawCircle(
+            p,
+            6 * u,
+            Paint()
+              ..color = c
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2 * u);
+      }
     }
   }
 
-  if (panel) {
-    final t = totalsOf(rows);
-    final lines = <(String, Color)>[
-      if (panelTitle != null) (panelTitle, Colors.black87),
-      ('Items: ${t.count}', Colors.black87),
-      ('Qty: ${t.qtyLabel}', qtyColor),
-      ('Total: Rs. ${t.amount.format(2)}', amountColor),
-    ];
-    final fs = 13 * u;
-    final painters = [
-      for (final l in lines)
-        TextPainter(
-          text: TextSpan(
-              text: l.$1,
-              style: TextStyle(
-                  fontSize: fs, fontWeight: FontWeight.bold, color: l.$2)),
-          textDirection: TextDirection.ltr,
-        )..layout()
-    ];
-    final w = painters.map((p) => p.width).reduce(math.max) + 16 * u;
-    final h = painters.fold<double>(0, (a, p) => a + p.height) + 12 * u;
-    final origin = Offset(8 * u, 8 * u);
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(origin & Size(w, h), Radius.circular(8 * u)),
-        Paint()..color = Colors.white.withValues(alpha: 0.9));
-    var y = origin.dy + 6 * u;
-    for (final p in painters) {
-      p.paint(canvas, Offset(origin.dx + 8 * u, y));
-      y += p.height;
-    }
+  // totals panel, top-left
+  final order = List.generate(boxes.length, (i) => i)
+    ..sort((a, b) => boxes[a].left.compareTo(boxes[b].left));
+  final lines = <(String, Color)>[
+    if (title != null) (title, Colors.black87),
+    for (final i in order) (describeBox(labels[i], sums[i]), colorForLabel(labels[i])),
+    if (boxes.isEmpty) ('No number column yet: tap + to add a box', Colors.black87),
+  ];
+  final fs = 12 * u;
+  final painters = [
+    for (final l in lines)
+      TextPainter(
+        text: TextSpan(
+            text: l.$1,
+            style: TextStyle(fontSize: fs, fontWeight: FontWeight.bold, color: l.$2)),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: view.width - 32 * u)
+  ];
+  final w = painters.map((p) => p.width).reduce(math.max) + 16 * u;
+  final h = painters.fold<double>(0, (a, p) => a + p.height) + 12 * u;
+  final origin = Offset(8 * u, 8 * u);
+  canvas.drawRRect(
+      RRect.fromRectAndRadius(origin & Size(w, h), Radius.circular(8 * u)),
+      Paint()..color = Colors.white.withValues(alpha: 0.9));
+  var y = origin.dy + 6 * u;
+  for (final p in painters) {
+    p.paint(canvas, Offset(origin.dx + 8 * u, y));
+    y += p.height;
   }
   canvas.restore();
 }
 
 /// Bold text with a white outline so it reads on any background.
 void _text(Canvas canvas, String s, Offset at, double size, Color color) {
-  TextPainter mk(Paint? fg, Color? c) => TextPainter(
-        text: TextSpan(
-          text: s,
-          style: TextStyle(
-            fontSize: size,
-            fontWeight: FontWeight.bold,
-            color: fg == null ? c : null,
-            foreground: fg,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-  mk(
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = size / 5
-            ..color = Colors.white,
-          null)
-      .paint(canvas, at);
-  mk(null, color).paint(canvas, at);
+  TextPainter mk(TextStyle style) =>
+      TextPainter(text: TextSpan(text: s, style: style), textDirection: TextDirection.ltr)
+        ..layout();
+  mk(TextStyle(
+    fontSize: size,
+    fontWeight: FontWeight.bold,
+    foreground: Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size / 5
+      ..color = Colors.white,
+  )).paint(canvas, at);
+  mk(TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: color)).paint(canvas, at);
 }
 
-class BillOverlayPainter extends CustomPainter {
-  BillOverlayPainter(this.rows, this.imageSize,
-      {this.cover = false, this.words = const []});
-  final List<BillRow> rows;
+class ColumnsPainter extends CustomPainter {
+  ColumnsPainter({
+    required this.imageSize,
+    required this.boxes,
+    required this.tokens,
+    this.words = const [],
+    this.cover = false,
+    this.handles = true,
+  });
+
   final Size imageSize;
-  final bool cover;
+  final List<Rect> boxes;
+  final List<NumToken> tokens;
   final List<OcrWord> words;
+  final bool cover;
+  final bool handles;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (imageSize.isEmpty) return;
-    paintBill(canvas, size, imageSize, rows, cover: cover, words: words);
+    paintColumns(canvas, size, imageSize,
+        boxes: boxes, tokens: tokens, words: words, cover: cover, handles: handles);
   }
 
   @override
-  bool shouldRepaint(covariant BillOverlayPainter old) =>
-      old.rows != rows || old.imageSize != imageSize || old.words != words;
+  bool shouldRepaint(covariant ColumnsPainter old) => true; // cheap; data changes often
 }
