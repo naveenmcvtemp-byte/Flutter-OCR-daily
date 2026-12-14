@@ -75,7 +75,7 @@ def resize_to_height(m, h):
     return crop(r)
 
 
-def pen(m, thin_max=6, thick_max=2):
+def pen(m, thin_max=4, thick_max=2):
     """Random pen thickness: erode (thinner) or dilate (thicker)."""
     r = int(rng.integers(-thin_max, thick_max + 1))
     if r < 0:
@@ -90,7 +90,7 @@ def pen(m, thin_max=6, thick_max=2):
 def from_mnist(img):
     big = ndimage.zoom(img.astype(np.float32) / 255.0, 4, order=1) > 0.5  # 112x112
     m = pen(big)
-    ang = rng.uniform(-12, 12)
+    ang = rng.uniform(-10, 10)
     m = ndimage.rotate(m.astype(np.float32), ang, reshape=True, order=0) > 0.5
     m = crop(m)
     if m is None:
@@ -123,15 +123,16 @@ def synth(kind):
     return None if m is None else m.astype(np.uint8)
 
 
-def build(images, labels, n_synth):
+def build(images, labels, n_synth, copies=1):
     xs, ys, masks = [], [], []
-    for img, lab in zip(images, labels):
-        m = from_mnist(img)
-        if m is None:
-            continue
-        masks.append(m)
-        xs.append(to_input(m))
-        ys.append(int(lab))
+    for _ in range(copies):
+        for img, lab in zip(images, labels):
+            m = from_mnist(img)
+            if m is None:
+                continue
+            masks.append(m)
+            xs.append(to_input(m))
+            ys.append(int(lab))
     for kind, lab in (("+", 10), ("x", 11)):
         for _ in range(n_synth):
             m = synth(kind)
@@ -147,7 +148,9 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     (xtr, ytr), (xte, yte) = tf.keras.datasets.mnist.load_data()
     print("preparing training data ...", flush=True)
-    Xtr, Ytr, _ = build(xtr, ytr, 6000)
+    Xtr, Ytr, _ = build(xtr, ytr, 12000, copies=2)
+    order = rng.permutation(len(Ytr))  # mixed, so the validation part has every class
+    Xtr, Ytr = Xtr[order], Ytr[order]
     print("preparing test data ...", flush=True)
     Xte, Yte, Mte = build(xte, yte, 1000)
     print("train", Xtr.shape, "test", Xte.shape, flush=True)
@@ -164,7 +167,7 @@ def main():
         tf.keras.layers.Dense(len(LABELS), activation="softmax"),
     ])
     model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
-    model.fit(Xtr, Ytr, epochs=8, batch_size=128, validation_split=0.05, verbose=2)
+    model.fit(Xtr, Ytr, epochs=15, batch_size=128, validation_split=0.05, verbose=2)
 
     probs = model.predict(Xte, verbose=0)
     pred = probs.argmax(axis=1)
