@@ -50,6 +50,7 @@ void paintColumns(
   List<OcrWord> words = const [],
   bool cover = false,
   bool handles = false,
+  bool allWords = true, // thin white box on every word (live view)
   String? title,
 }) {
   final m = ViewMap.fit(view, image, cover: cover);
@@ -62,12 +63,30 @@ void paintColumns(
     ..color = Colors.white.withValues(alpha: 0.7)
     ..style = PaintingStyle.stroke
     ..strokeWidth = 0.8 * u;
-  for (final w in words) {
-    canvas.drawRect(m.toView(w.box), wordPaint);
+  if (allWords) {
+    for (final w in words) {
+      canvas.drawRect(m.toView(w.box), wordPaint);
+    }
   }
 
   final labels = boxLabels(boxes);
   final sums = [for (final b in boxes) sumInside(b, tokens)];
+  final unread = [for (final b in boxes) unreadInside(b, words, tokens)];
+
+  // words inside a box that were NOT read as a number: red "?" (tap to fix)
+  for (final list in unread) {
+    for (final w in list) {
+      final r = m.toView(w.box).inflate(1.5 * u);
+      canvas.drawRect(r, Paint()..color = noteColor.withValues(alpha: 0.15));
+      canvas.drawRect(
+          r,
+          Paint()
+            ..color = noteColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5 * u);
+      _text(canvas, '?', Offset(r.right + 2 * u, r.top), 11 * u, noteColor);
+    }
+  }
 
   // numbers being counted
   for (var i = 0; i < boxes.length; i++) {
@@ -110,7 +129,8 @@ void paintColumns(
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.5 * u);
     final labelY = r.top - 15 * u < 0 ? r.top + 2 * u : r.top - 15 * u;
-    _text(canvas, describeBox(labels[i], sums[i]), Offset(r.left, labelY), 10 * u, c);
+    _text(canvas, describeBox(labels[i], sums[i], unread[i].length),
+        Offset(r.left, labelY), 10 * u, c);
     if (handles) {
       for (final p in [r.topLeft, r.topRight, r.bottomLeft, r.bottomRight]) {
         canvas.drawCircle(p, 6 * u, Paint()..color = Colors.white);
@@ -130,7 +150,8 @@ void paintColumns(
     ..sort((a, b) => boxes[a].left.compareTo(boxes[b].left));
   final lines = <(String, Color)>[
     if (title != null) (title, Colors.black87),
-    for (final i in order) (describeBox(labels[i], sums[i]), colorForLabel(labels[i])),
+    for (final i in order)
+      (describeBox(labels[i], sums[i], unread[i].length), colorForLabel(labels[i])),
     if (boxes.isEmpty) ('No number column yet: tap + to add a box', Colors.black87),
   ];
   final fs = 12 * u;

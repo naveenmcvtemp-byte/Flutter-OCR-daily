@@ -43,6 +43,7 @@ class _ResultPageState extends State<ResultPage> {
   final _reader = BillReader();
   ui.Image? _image;
   List<NumToken> _tokens = [];
+  List<OcrWord> _words = [];
   List<Rect> _boxes = [];
   String? _error;
   bool _saving = false;
@@ -89,6 +90,7 @@ class _ResultPageState extends State<ResultPage> {
       setState(() {
         _image = image;
         _tokens = result.tokens;
+        _words = result.words;
         _boxes = _boxesFromLive(size) ?? detectColumns(result.tokens);
       });
       if (widget.autoSave) await _save();
@@ -121,6 +123,8 @@ class _ResultPageState extends State<ResultPage> {
     paintColumns(canvas, out, _imageSize,
         boxes: _boxes,
         tokens: _tokens,
+        words: _words,
+        allWords: false,
         title:
             'OCR Daily  ${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}');
     final rendered = await recorder.endRecording().toImage(w, h);
@@ -146,58 +150,93 @@ class _ResultPageState extends State<ResultPage> {
     }
   }
 
-  /// Tap on the picture: fix or remove the number under the finger.
+  /// Tap on the picture:
+  ///   on a number            -> fix it, or leave it out
+  ///   on a red "?" word      -> type what number it is
+  ///   on an empty spot in a box -> add a number there (OCR missed it)
   Future<void> _onTapImage(Offset p) async {
     final pad = _imageSize.shortestSide / 50;
-    NumToken? hit;
-    for (final t in _tokens) {
-      if (t.box.inflate(pad).contains(p)) {
-        hit = t;
-        break;
-      }
+    final token = _tokens.where((t) => t.box.inflate(pad).contains(p)).firstOrNull;
+    if (token != null) {
+      await _fixToken(token);
+      return;
     }
-    if (hit == null) return;
-    final t = hit;
-    final field = TextEditingController(text: t.text);
-    final action = await showDialog<String>(
+    final missed = _words
+        .where((w) =>
+            w.box.inflate(pad).contains(p) && !_tokens.any((t) => t.box.overlaps(w.box)))
+        .firstOrNull;
+    final inBox = _boxes.any((b) => b.contains(p));
+    if (missed == null && !inBox) return;
+
+    final text = await _askNumber(
+        missed == null ? 'Add a number here' : 'What number is this?', '');
+    if (text == null) return;
+    final clean = cleanNumeric(text);
+    final v = clean == null ? null : evaluate(clean);
+    if (clean == null || v == null) {
+      _toast('Could not understand "$text"');
+      return;
+    }
+    final heights = _tokens.map((t) => t.box.height).toList()..sort();
+    final h = heights.isEmpty ? _imageSize.shortestSide / 25 : heights[heights.length ~/ 2];
+    final rect = missed?.box ?? Rect.fromCenter(center: p, width: h * 1.6, height: h);
+    setState(() => _tokens = [..._tokens, NumToken(clean, v, rect, 0)..edited = true]);
+  }
+
+  /// A dialog with one number field. Returns the text, or null if cancelled.
+  Future<String?> _askNumber(String title, String initial,
+      {List<Widget> extraActions = const []}) {
+    final field = TextEditingController(text: initial);
+    return showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Fix number'),
+        title: Text(title),
         content: TextField(
           controller: field,
           autofocus: true,
+          keyboardType: TextInputType.text,
           decoration: const InputDecoration(
               labelText: 'Number', helperText: 'Sums allowed: 16+16, 2x10'),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, t.removed ? 'restore' : 'remove'),
-            child: Text(t.removed ? 'Count it again' : 'Do not count',
-                style: const TextStyle(color: noteColor)),
-          ),
+          ...extraActions,
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: const Text('OK')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, field.text), child: const Text('OK')),
         ],
       ),
     );
-    if (action == null) return;
-    if (action == 'ok') {
-      final clean = cleanNumeric(field.text);
-      final v = clean == null ? null : evaluate(clean);
-      if (clean == null || v == null) {
-        _toast('Could not understand "${field.text}"');
-        return;
-      }
-      setState(() {
-        t
-          ..text = clean
-          ..value = v
-          ..edited = true
-          ..removed = false;
-      });
+  }
+
+  Future<void> _fixToken(NumToken t) async {
+    const toggle = '\u0000toggle'; // returned by the "do not count" button
+    final text = await _askNumber('Fix number', t.text, extraActions: [
+      Builder(
+        builder: (ctx) => TextButton(
+          onPressed: () => Navigator.pop(ctx, toggle),
+          child: Text(t.removed ? 'Count it again' : 'Do not count',
+              style: const TextStyle(color: noteColor)),
+        ),
+      ),
+    ]);
+    if (text == null) return;
+    if (text == toggle) {
+      setState(() => t.removed = !t.removed);
       return;
     }
-    setState(() => t.removed = action == 'remove');
+    final clean = cleanNumeric(text);
+    final v = clean == null ? null : evaluate(clean);
+    if (clean == null || v == null) {
+      _toast('Could not understand "$text"');
+      return;
+    }
+    setState(() {
+      t
+        ..text = clean
+        ..value = v
+        ..edited = true
+        ..removed = false;
+    });
   }
 
   Widget _picture() {
@@ -214,7 +253,7 @@ class _ResultPageState extends State<ResultPage> {
               CustomPaint(painter: _ImagePainter(img)),
               CustomPaint(
                 painter: ColumnsPainter(
-                    imageSize: _imageSize, boxes: _boxes, tokens: _tokens),
+                    imageSize: _imageSize, boxes: _boxes, tokens: _tokens, words: _words),
               ),
               ColumnEditor(
                 imageSize: _imageSize,
@@ -247,7 +286,8 @@ class _ResultPageState extends State<ResultPage> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
-                  describeBox(labels[i], sumInside(_boxes[i], _tokens)),
+                  describeBox(labels[i], sumInside(_boxes[i], _tokens),
+                      unreadInside(_boxes[i], _words, _tokens).length),
                   style: TextStyle(
                       color: colorForLabel(labels[i]),
                       fontWeight: FontWeight.bold,
@@ -257,7 +297,7 @@ class _ResultPageState extends State<ResultPage> {
             const SizedBox(height: 4),
             const Text(
               'Drag a box to move it, drag a corner to resize, long-press to delete. '
-              'Tap a number to fix it.',
+              'Tap a number to fix it; tap a red ? or an empty spot in a box to type a number.',
               style: TextStyle(color: Colors.grey, fontSize: 12),
             ),
           ],

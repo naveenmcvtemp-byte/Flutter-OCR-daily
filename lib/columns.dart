@@ -172,8 +172,26 @@ List<String> boxLabels(List<Rect> boxes) {
   return labels;
 }
 
+final _onlyPunctuation = RegExp(r'^[\-–—=~_.,:;|/\\()*+]+$');
+
+/// OCR words inside [box] that did not become a number: possible misses
+/// (e.g. a handwritten "20" read as letters). Shown as red "?" boxes.
+List<OcrWord> unreadInside(Rect box, List<OcrWord> words, List<NumToken> tokens) => [
+      for (final w in words)
+        if (box.contains(w.box.center) &&
+            !_onlyPunctuation.hasMatch(w.text.trim()) &&
+            !tokens.any((t) => t.box.overlaps(w.box)))
+          w
+    ];
+
 /// One line describing a box, e.g. "Amount: Rs. 676.91 (22)".
-String describeBox(String label, BoxSum s) {
+/// [unread] > 0 adds "· 2 ?" (words in the box not read as numbers).
+String describeBox(String label, BoxSum s, [int unread = 0]) {
+  final base = _describe(label, s);
+  return unread > 0 ? '$base · $unread ?' : base;
+}
+
+String _describe(String label, BoxSum s) {
   if (label == 'Qty') {
     final parts = <String>[];
     if (s.pcs.compareTo(Dec.zero) > 0 || s.kg.compareTo(Dec.zero) == 0) {

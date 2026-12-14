@@ -83,6 +83,22 @@ void main() {
     expect(sumInside(box, tokens).sum.short, '75');
   });
 
+  test('words in a box that were not read as numbers are flagged', () {
+    final words = [
+      ...line(100, [('ao', 300)]), // a handwritten 20 read as letters
+      ...line(170, [('30', 300)]),
+      ...line(240, [('40', 300)]),
+      ...line(310, [('-', 300)]), // a stray dash is not flagged
+    ];
+    final tokens = findNumbers(words);
+    expect(tokens.length, 2);
+    final box = const Rect.fromLTRB(280, 80, 380, 360);
+    final unread = unreadInside(box, words, tokens);
+    expect(unread.map((w) => w.text).toList(), ['ao']);
+    expect(describeBox('Total', sumInside(box, tokens), unread.length),
+        'Total: Rs. 70.00 (2) · 1 ?');
+  });
+
   test('labels for three boxes, left to right', () {
     final boxes = [
       const Rect.fromLTWH(500, 0, 50, 100),
