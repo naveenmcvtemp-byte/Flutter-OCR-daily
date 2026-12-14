@@ -1,0 +1,60 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # adds a "Run workflow" button on GitHub
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test test/calc_test.dart
+
+  android:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      # The repo has no android/ project files; generate them here.
+      # Existing files (lib/, pubspec.yaml, proguard-rules.pro) are not overwritten.
+      - name: Generate Android project files
+        run: flutter create --platforms=android --project-name ocr_daily --org com.ocrdaily .
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ocr-daily-android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Windows project files
+        run: flutter create --platforms=windows --project-name ocr_daily --org com.ocrdaily .
+      - run: flutter build windows --release
+      # The whole folder is needed: the .exe plus its DLLs and data folder.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ocr-daily-windows
+          path: build/windows/x64/runner/Release/
