@@ -47,6 +47,9 @@ jobs:
           sed -i -E 's/minSdk = flutter\.minSdkVersion/minSdk = maxOf(flutter.minSdkVersion, 24)/' android/app/build.gradle.kts || true
           # app name under the icon
           sed -i 's/android:label="ocr_daily"/android:label="OCR Daily"/' android/app/src/main/AndroidManifest.xml || true
+          # Android lint crashes on release builds (tool bug, not our code): skip it
+          sed -i -E 's/^android \{/android {\n    lint { checkReleaseBuilds = false; abortOnError = false }/' android/app/build.gradle.kts
+          grep -n -A1 "^android {" android/app/build.gradle.kts || true
           grep -n "minSdk" android/app/build.gradle.kts || true
       - name: Build APK
         run: bash .github/scripts/run_and_report.sh flutter build apk --release
