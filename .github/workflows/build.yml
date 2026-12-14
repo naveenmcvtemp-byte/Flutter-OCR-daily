@@ -55,6 +55,13 @@ jobs:
           grep -q "isMinifyEnabled = false" android/app/build.gradle.kts || { echo "::error::Could not turn off minify"; cat android/app/build.gradle.kts; exit 1; }
           grep -n -A1 "^android {" android/app/build.gradle.kts || true
           grep -n "minSdk\|isMinifyEnabled\|isShrinkResources" android/app/build.gradle.kts || true
+      # Same signing key on every build (public debug key, as in BookTextFinder),
+      # so a new APK installs over the old one without uninstalling.
+      - name: Use the fixed signing key
+        run: |
+          mkdir -p ~/.android
+          cp .github/signing/debug.keystore ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android | grep -i "androiddebugkey\|SHA" || true
       - name: Build APK
         run: bash .github/scripts/run_and_report.sh flutter build apk --release
       - uses: actions/upload-artifact@v4

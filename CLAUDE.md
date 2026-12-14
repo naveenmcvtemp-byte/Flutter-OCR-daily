@@ -180,6 +180,12 @@ exit "$code"
 
 ### Known build gotchas
 
+- **Same signing key every build**: commit a public debug keystore at `.github/signing/debug.keystore`
+  (PKCS12, password `android`, alias `androiddebugkey`; copied from the BookTextFinder project) and copy it to
+  `~/.android/debug.keystore` before `flutter build apk`. Otherwise each build has a new random key and the phone
+  refuses to install the update over the old app. Never use this key for the Play Store.
+- Working native reference on this phone (Realme): `..\..\Text_apk\BookTextFinder` (Kotlin, CameraX,
+  ML Kit text-recognition 16.0.1, **debug** APK). Compare with it when camera/OCR misbehaves.
 - **R8 breaks Google ML Kit / MediaPipe / Firebase-style libraries** (they find parts by class name):
   the APK builds fine but every call fails on the phone with `NullPointerException ... getClass() on a null
   object reference` and obfuscated names like `vg2.<init>`. The workflow sets `isMinifyEnabled = false` and
