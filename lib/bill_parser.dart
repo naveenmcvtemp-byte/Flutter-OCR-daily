@@ -130,6 +130,7 @@ class BillTotals {
   final int count;
 
   String get qtyLabel {
+    if (pcs.compareTo(Dec.zero) == 0 && kg.compareTo(Dec.zero) == 0) return '-';
     final parts = <String>[];
     if (pcs.compareTo(Dec.zero) > 0 || kg.compareTo(Dec.zero) == 0) {
       parts.add('${pcs.short} pcs');
@@ -354,11 +355,40 @@ BillRow? parseRow(List<OcrWord> row) {
 }
 
 /// All bill rows found in the OCR words, top to bottom.
+/// If no "item - qty - amount" lines are found, falls back to plain numbers
+/// (e.g. a column "20 / 30 / 40"): each number is an amount with no quantity.
 List<BillRow> parseBill(List<OcrWord> words) {
+  final grouped = groupRows(words);
   final rows = <BillRow>[];
-  for (final r in groupRows(words)) {
+  for (final r in grouped) {
     final row = parseRow(r);
     if (row != null) rows.add(row);
+  }
+  if (rows.isNotEmpty) return rows;
+  return parseNumbersOnly(grouped);
+}
+
+/// One amount per line that holds just a number (or a sum like 16+16).
+List<BillRow> parseNumbersOnly(List<List<OcrWord>> grouped) {
+  final rows = <BillRow>[];
+  for (final r in grouped) {
+    final fields = splitFields(r);
+    if (fields.length != 1) continue;
+    final clean = cleanNumeric(fields.first.text);
+    if (clean == null || !_looksLikeAmount(clean)) continue;
+    final value = evaluate(clean);
+    if (value == null) continue;
+    rows.add(BillRow(
+      name: '',
+      qtyText: '',
+      qty: Dec.zero,
+      unit: QtyUnit.pcs,
+      qtyBox: Rect.zero,
+      amountText: clean,
+      amount: value,
+      amountBox: fields.first.box,
+      rowBox: fields.first.box,
+    ));
   }
   return rows;
 }

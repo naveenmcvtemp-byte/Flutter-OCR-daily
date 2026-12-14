@@ -23,6 +23,7 @@ void paintBill(
   bool cover = false,
   bool panel = true,
   String? panelTitle,
+  List<OcrWord> words = const [],
 }) {
   final sx = canvasSize.width / imageSize.width;
   final sy = canvasSize.height / imageSize.height;
@@ -61,6 +62,15 @@ void paintBill(
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.5 * u);
     _text(canvas, label, Offset(zz.left, zz.top - 15 * u), 11 * u, c);
+  }
+
+  // every word OCR found: thin white boxes (shows that reading works)
+  final wordPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.8)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.8 * u;
+  for (final w in words) {
+    canvas.drawRect(map(w.box), wordPaint);
   }
 
   zone(rows.map((r) => r.qtyBox), qtyColor, 'QTY');
@@ -135,18 +145,20 @@ void _text(Canvas canvas, String s, Offset at, double size, Color color) {
 }
 
 class BillOverlayPainter extends CustomPainter {
-  BillOverlayPainter(this.rows, this.imageSize, {this.cover = false});
+  BillOverlayPainter(this.rows, this.imageSize,
+      {this.cover = false, this.words = const []});
   final List<BillRow> rows;
   final Size imageSize;
   final bool cover;
+  final List<OcrWord> words;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (imageSize.isEmpty) return;
-    paintBill(canvas, size, imageSize, rows, cover: cover);
+    paintBill(canvas, size, imageSize, rows, cover: cover, words: words);
   }
 
   @override
   bool shouldRepaint(covariant BillOverlayPainter old) =>
-      old.rows != rows || old.imageSize != imageSize;
+      old.rows != rows || old.imageSize != imageSize || old.words != words;
 }

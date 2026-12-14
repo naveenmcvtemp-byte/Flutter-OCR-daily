@@ -107,6 +107,30 @@ void main() {
       expect(rows.first.amount.format(2), '56.35');
     });
 
+    test('a column of plain numbers is added up (20 / 30 / 40)', () {
+      final words = [
+        ...line(100, [('20', 300)]),
+        ...line(170, [('30', 300)]),
+        ...line(240, [('4o', 300)]), // handwritten 0 read as "o"
+      ];
+      final rows = parseBill(words);
+      expect(rows.length, 3);
+      final t = totalsOf(rows);
+      expect(t.amount.format(2), '90.00');
+      expect(t.qtyLabel, '-');
+      expect(rows.first.qtyBox, Rect.zero);
+    });
+
+    test('plain numbers are ignored when real item lines exist', () {
+      final words = [
+        ...line(100, [('ZP30', 50), ('-', 200), ('3', 260), ('-', 320), ('30', 380)]),
+        ...line(300, [('1176.91', 380)]),
+      ];
+      final rows = parseBill(words);
+      expect(rows.length, 1);
+      expect(rows.single.name, 'ZP30');
+    });
+
     test('qty and amount boxes sit over their text', () {
       final rows = parseBill(
           line(100, [('ZP30', 50), ('-', 200), ('3', 260), ('-', 320), ('30', 380)]));

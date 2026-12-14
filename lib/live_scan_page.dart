@@ -28,6 +28,8 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
   bool _paused = false; // another screen is open
   String? _error;
   OcrResult? _result;
+  String? _readError; // last OCR failure on live frames, shown on screen
+  int _frames = 0; // frames read so far
 
   @override
   void initState() {
@@ -106,9 +108,19 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
     _frameBusy = true;
     try {
       final r = await _reader.readFrame(image, c.description, DeviceOrientation.portraitUp);
-      if (r != null && mounted) setState(() => _result = r);
-    } catch (_) {
-      // a bad frame: ignore, the next one will do
+      if (mounted) {
+        setState(() {
+          _frames++;
+          if (r != null) {
+            _result = r;
+            _readError = null;
+          } else {
+            _readError = 'Camera frame format not supported';
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _readError = 'Reading failed: $e');
     } finally {
       _frameBusy = false;
     }
@@ -155,6 +167,32 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
     await _open(ResultPage(imagePath: file.path));
   }
 
+  /// One line under the preview: what the reader sees, or why it fails.
+  Widget _statusLine() {
+    final r = _result;
+    final String text;
+    Color color = Colors.white70;
+    if (_readError != null) {
+      text = _readError!;
+      color = Colors.redAccent;
+    } else if (_frames == 0) {
+      text = 'Starting the reader…';
+    } else if (r == null || r.words.isEmpty) {
+      text = 'No text seen yet: hold the page closer and steady';
+    } else {
+      text = 'Words seen: ${r.words.length}   Items: ${r.rows.length}';
+    }
+    return Container(
+      width: double.infinity,
+      color: Colors.black,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Text(text,
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: color, fontSize: 13)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = _controller;
@@ -179,7 +217,8 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
               CameraPreview(c),
               if (r != null)
                 CustomPaint(
-                  painter: BillOverlayPainter(r.rows, r.imageSize, cover: true),
+                  painter: BillOverlayPainter(r.rows, r.imageSize,
+                      cover: true, words: r.words),
                 ),
             ],
           ),
@@ -202,6 +241,7 @@ class _LiveScanPageState extends State<LiveScanPage> with WidgetsBindingObserver
       body: Column(
         children: [
           Expanded(child: body),
+          _statusLine(),
           Container(
             color: Colors.black,
             padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),

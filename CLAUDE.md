@@ -128,6 +128,9 @@ jobs:
           sed -i 's/android:label="ocr_daily"/android:label="OCR Daily"/' android/app/src/main/AndroidManifest.xml || true
           # Android lint crashes on release builds (tool bug): skip it
           sed -i -E 's/^android \{/android {\n    lint { checkReleaseBuilds = false; abortOnError = false }/' android/app/build.gradle.kts
+          # no R8 shrinking in release: it breaks ML libraries that load classes by name
+          sed -i -E 's/^( *)signingConfig = signingConfigs\.getByName\("debug"\)/&\n\1isMinifyEnabled = false\n\1isShrinkResources = false/' android/app/build.gradle.kts
+          grep -q "isMinifyEnabled = false" android/app/build.gradle.kts || { echo "::error::Could not turn off minify"; exit 1; }
       - name: Build APK
         run: bash .github/scripts/run_and_report.sh flutter build apk --release
       - uses: actions/upload-artifact@v4
@@ -176,6 +179,11 @@ exit "$code"
 
 ### Known build gotchas
 
+- **R8 breaks Google ML Kit / MediaPipe / Firebase-style libraries** (they find parts by class name):
+  the APK builds fine but every call fails on the phone with `NullPointerException ... getClass() on a null
+  object reference` and obfuscated names like `vg2.<init>`. The workflow sets `isMinifyEnabled = false` and
+  `isShrinkResources = false` in the release build type (and fails if that edit did not apply).
+- **Never swallow errors on live/streamed paths**: show the last error on screen, so a phone test reveals it.
 - **Android lint crashes** in release builds (`lintVitalAnalyzeRelease`, `NoSuchMethodError ... JavaDocParser`):
   a tool bug. The workflow turns off release lint with `lint { checkReleaseBuilds = false }`.
 - **ML Kit text recognition**: the release APK fails R8 with "Missing class ...chinese/japanese/korean/devanagari"

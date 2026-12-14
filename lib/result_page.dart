@@ -174,9 +174,10 @@ class _ResultPageState extends State<ResultPage> {
     }
     if (action != 'ok') return;
 
-    final qClean = cleanNumeric(qty.text);
+    // an empty quantity is allowed (a plain number line)
+    final qClean = qty.text.trim().isEmpty ? '' : cleanNumeric(qty.text);
     final aClean = cleanNumeric(amount.text);
-    final q = qClean == null ? null : Dec.tryParse(qClean);
+    final q = qClean == null ? null : (qClean.isEmpty ? Dec.zero : Dec.tryParse(qClean));
     final a = aClean == null ? null : evaluate(aClean);
     if (q == null || a == null) {
       _toast('Could not understand the quantity or amount');
@@ -289,11 +290,16 @@ class _ResultPageState extends State<ResultPage> {
                   leading: SizedBox(
                     width: 64,
                     child: Text(
-                      r.unit == QtyUnit.kg ? '${r.qtyText} kg' : '× ${r.qtyText}',
+                      r.qtyText.isEmpty
+                          ? ''
+                          : r.unit == QtyUnit.kg
+                              ? '${r.qtyText} kg'
+                              : '× ${r.qtyText}',
                       style: const TextStyle(color: qtyColor, fontWeight: FontWeight.bold),
                     ),
                   ),
-                  title: Text(r.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  title: Text(r.name.isEmpty ? 'Number' : r.name,
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: r.isExpression ? Text(r.amountText) : null,
                   trailing: Text(
                     r.amount.format(2),
